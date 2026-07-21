@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0
+
+- Them tab ghep nhieu file DOCX thanh mot file DOCX, ho tro sap xep thu tu va tuy chon bat dau moi file tren trang moi.
+
 ## 1.1.0
 
 - Fixed Streamlit download button compatibility error caused by `width="stretch"`.

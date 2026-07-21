@@ -23,8 +23,8 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 
-APP_TITLE = "PDF Studio - Cat, ghep va chuyen PDF sang Word"
-APP_VERSION = "1.1.0"
+APP_TITLE = "PDF Studio - Cat, ghep va chuyen doi tai lieu"
+APP_VERSION = "1.2.0"
 SUPPORTED_MERGE_TYPES = [
     "pdf",
     "doc",
@@ -374,6 +374,40 @@ def normalize_docx_fonts(docx_path: Path, font_name: str) -> None:
     document.save(str(docx_path))
 
 
+def merge_docx_paths(
+    docx_paths: list[Path],
+    output: Path,
+    page_break_between_files: bool = True,
+) -> None:
+    """Merge DOCX files while preserving styles, numbering, images, and relations."""
+    if not docx_paths:
+        raise ValueError("Vui long tai len it nhat mot file DOCX.")
+
+    try:
+        from docx import Document
+        from docxcompose.composer import Composer
+    except ImportError as exc:
+        raise RuntimeError(
+            "Chua cai docxcompose. Hay cai lai cac goi trong requirements.txt."
+        ) from exc
+
+    try:
+        master = Document(str(docx_paths[0]))
+        composer = Composer(master)
+
+        for docx_path in docx_paths[1:]:
+            if page_break_between_files:
+                master.add_page_break()
+            composer.append(Document(str(docx_path)))
+
+        composer.save(str(output))
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(
+            "Khong doc hoac ghep duoc mot trong cac file DOCX. "
+            "Hay dam bao file khong bi hong va khong duoc bao ve bang mat khau."
+        ) from exc
+
+
 def zip_paths(paths: list[Path], output: Path) -> None:
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path in paths:
@@ -588,7 +622,10 @@ def render_cut_preview(
 
 
 st.title("📄 PDF Studio")
-st.caption(f"Cat PDF • Ghep PDF/Word/anh • PDF sang Word • OCR tieng Viet va tieng Anh • v{APP_VERSION}")
+st.caption(
+    f"Cat PDF • Ghep PDF/Word/anh • Ghep DOCX • PDF sang Word • "
+    f"OCR tieng Viet va tieng Anh • v{APP_VERSION}"
+)
 
 with st.expander("Luu y de han che loi font va ky tu", expanded=False):
     st.markdown(
@@ -600,8 +637,13 @@ with st.expander("Luu y de han che loi font va ky tu", expanded=False):
         """
     )
 
-cut_tab, merge_tab, convert_tab = st.tabs(
-    ["✂️ Cat / tach PDF", "🧩 Ghep file thanh PDF", "📝 PDF sang Word"]
+cut_tab, merge_tab, docx_merge_tab, convert_tab = st.tabs(
+    [
+        "✂️ Cat / tach PDF",
+        "🧩 Ghep file thanh PDF",
+        "📚 Ghep DOCX",
+        "📝 PDF sang Word",
+    ]
 )
 
 with cut_tab:
@@ -778,6 +820,97 @@ with merge_tab:
                 file_name="merged_document.pdf",
                 mime="application/pdf",
                 key="download_merged_pdf",
+            )
+
+with docx_merge_tab:
+    st.subheader("Ghep nhieu file DOCX thanh mot file DOCX")
+    docx_merge_files = st.file_uploader(
+        "Tai len nhieu file DOCX",
+        type=["docx"],
+        accept_multiple_files=True,
+        key="docx_merge_files",
+        help="Noi dung, bang, anh, style va danh sach danh so se duoc giu lai toi da.",
+    )
+
+    if docx_merge_files:
+        st.caption("Dat thu tu xuat hien cua tung file. So nho hon se duoc ghep truoc.")
+        docx_ordered_items = []
+        for index, uploaded in enumerate(docx_merge_files, start=1):
+            col_name, col_order = st.columns([4, 1])
+            with col_name:
+                st.write(f"**{uploaded.name}**  ·  {human_size(uploaded.size)}")
+            with col_order:
+                order = st.number_input(
+                    "Thu tu",
+                    min_value=1,
+                    max_value=len(docx_merge_files),
+                    value=index,
+                    step=1,
+                    key=f"docx_merge_order_{index}_{uploaded.name}",
+                    label_visibility="collapsed",
+                )
+            docx_ordered_items.append((order, index, uploaded))
+
+        page_break_between_files = st.checkbox(
+            "Bat dau moi file tren mot trang moi",
+            value=True,
+            key="docx_merge_page_break",
+        )
+
+        current_upload_fingerprint = hashlib.sha256()
+        for uploaded in docx_merge_files:
+            current_upload_fingerprint.update(uploaded.name.encode("utf-8"))
+            current_upload_fingerprint.update(uploaded.getvalue())
+        for order, original_index, _ in docx_ordered_items:
+            current_upload_fingerprint.update(f"{order}:{original_index}".encode("ascii"))
+        current_upload_fingerprint.update(str(page_break_between_files).encode("ascii"))
+        docx_merge_key = current_upload_fingerprint.hexdigest()[:16]
+
+        if st.session_state.get("docx_merge_active_config") != docx_merge_key:
+            st.session_state["docx_merge_active_config"] = docx_merge_key
+            st.session_state.pop("docx_merge_result", None)
+
+        if st.button("Ghep thanh DOCX", type="primary", key="docx_merge_action"):
+            try:
+                docx_ordered_items.sort(key=lambda item: (item[0], item[1]))
+                with tempfile.TemporaryDirectory() as tmp:
+                    workdir = Path(tmp)
+                    docx_paths: list[Path] = []
+                    progress = st.progress(0, text="Dang chuan bi file DOCX...")
+
+                    for position, (_, original_index, uploaded) in enumerate(
+                        docx_ordered_items, start=1
+                    ):
+                        docx_paths.append(
+                            save_uploaded_file(uploaded, workdir, original_index)
+                        )
+                        progress.progress(
+                            position / (len(docx_ordered_items) + 1),
+                            text=f"Dang doc: {uploaded.name}",
+                        )
+
+                    output = workdir / "merged_document.docx"
+                    merge_docx_paths(
+                        docx_paths,
+                        output,
+                        page_break_between_files=page_break_between_files,
+                    )
+                    progress.progress(1.0, text="Hoan tat")
+                    st.session_state["docx_merge_result"] = read_bytes(output)
+                st.success("Da ghep xong tat ca file DOCX.")
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Khong the ghep DOCX: {exc}")
+
+        if "docx_merge_result" in st.session_state:
+            full_width_download_button(
+                "⬇️ Tai DOCX da ghep",
+                data=st.session_state["docx_merge_result"],
+                file_name="merged_document.docx",
+                mime=(
+                    "application/vnd.openxmlformats-officedocument."
+                    "wordprocessingml.document"
+                ),
+                key=f"download_merged_docx_{docx_merge_key}",
             )
 
 with convert_tab:
