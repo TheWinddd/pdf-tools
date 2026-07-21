@@ -1,0 +1,6 @@
+libreoffice
+tesseract-ocr
+tesseract-ocr-vie
+ghostscript
+qpdf
+unpaper
